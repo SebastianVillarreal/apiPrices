@@ -1,0 +1,58 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+
+# Ambientes virtuales
+venv/
+env/
+ENV/
+.venv
+.env
+
+# Playwright
+playwright-state/
+debug/storage_state.json
+
+# Archivos de debug
+debug/
+*.html
+*.png
+heb_*.png
+bodega_*.png
+debug.html
+debug.png
+
+# Archivos de salida
+productos.json
+productos.csv
+*.jsonl
+heb_items_debug*.jsonl
+
+# Variables de entorno
+.env
+.env.local
+.env.*.local
+
+# IDEs
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+
+# Logs
+*.log
+
+# Base de datos local (si aplica)
+*.db
+*.sqlite
+*.sqlite3
+
+# Archivos temporales
+*.tmp
+*.bak
+*.cache

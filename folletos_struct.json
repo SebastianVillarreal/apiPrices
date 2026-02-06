@@ -1,0 +1,61 @@
+[
+  {
+    "source": "merco",
+    "page": 1,
+    "tile_id": 1,
+    "items": [
+      {
+        "description": "LA COSTEÑA FRIJOLES REFRITOS POUCH 400 GR",
+        "price": 11.99,
+        "price_raw": "$1199"
+      },
+      {
+        "description": "DEL MONTE GRANO DE ELOTE 225 GR",
+        "price": 9.99,
+        "price_raw": "$9.99"
+      },
+      {
+        "description": "Nestle ABUELITA CHOCOLATE PARA MESA",
+        "price": 29.99,
+        "price_raw": "$29.99"
+      },
+      {
+        "description": "Kartamus ACEITE CONSOMATE 8 CUBOS",
+        "price": 12.99,
+        "price_raw": "$12.99"
+      },
+      {
+        "description": "DEL FUERTE PURÉ DE TOMATE CONDIMENTADO 345 GR",
+        "price": 12.99,
+        "price_raw": "$12.99"
+      },
+      {
+        "description": "FRIJOL PINTO CAMPESTRE 906 GR",
+        "price": 19.99,
+        "price_raw": "$1999"
+      },
+      {
+        "description": "DEL MONTE SALSA CATSUP 220 GR",
+        "price": 9.99,
+        "price_raw": "$9.99"
+      },
+      {
+        "description": "SELECTA HARINA PREPARADA P/TORTILLAS 1 KILO",
+        "price": 25.99,
+        "price_raw": "$2599"
+      },
+      {
+        "description": "DON GENEROSO ARROZ 900 GR",
+        "price": 14.99,
+        "price_raw": "$14.99"
+      }
+    ],
+    "promos": [
+      {
+        "promo_percent": 30,
+        "promo_scope": "TODAS LAS MERMELADAS MCCORMICK Y CHOCOLATE ABUELITA EN TABLETA",
+        "promo_text": "30% DE DESCUENTO"
+      }
+    ]
+  }
+]
