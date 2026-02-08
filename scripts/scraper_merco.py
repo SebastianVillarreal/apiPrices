@@ -177,6 +177,48 @@ def money_to_float(s: str):
         return None
 
 
+def fetch_html_dump(url: str, dump_path: str = "debug/html_dump.html", timeout_ms: int = 60000) -> str:
+    """
+    Descarga SOLO el HTML (sin JS ni recursos) usando Playwright
+    y guarda el dump en dump_path. Retorna el HTML.
+    """
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        context = browser.new_context(
+            java_script_enabled=False,
+            locale="es-MX",
+            timezone_id="America/Mexico_City",
+            user_agent=(
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) "
+                "Chrome/122.0.0.0 Safari/537.36"
+            ),
+            viewport={"width": 1366, "height": 768},
+        )
+
+        page = context.new_page()
+
+        # Bloquear TODO lo que no sea el documento HTML principal
+        def _route_filter(route):
+            rtype = route.request.resource_type
+            if rtype == "document":
+                route.continue_()
+            else:
+                route.abort()
+
+        page.route("**/*", _route_filter)
+
+        page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
+        html = page.content()
+
+        dump_path_obj = Path(dump_path)
+        dump_path_obj.parent.mkdir(parents=True, exist_ok=True)
+        dump_path_obj.write_text(html, encoding="utf-8")
+
+        browser.close()
+        return html
+
+
 def infinite_scroll(page, max_rounds=80, settle_ms=850):
     try:
         page.wait_for_selector('p:has-text("SKU:")', timeout=15000)
@@ -253,6 +295,80 @@ def load_more_heb(page, max_clicks: int = 30, settle_ms: int = 850):
         page.wait_for_timeout(300)
 
 
+def prepare_heb_catalog(page, max_rounds: int, settle_ms: int):
+    # HEB: click en "Mostrar más" en vez de infinite scroll
+    # IMPORTANTE: deja que cargue JS
+    page.wait_for_load_state("networkidle", timeout=60000)
+    page.wait_for_timeout(800)
+
+    # Debug mode: parar en ronda 1 para ver los primeros productos
+    debug_round = int(os.getenv("DEBUG_STOP_ROUND", "0"))
+    load_more_heb_growing(
+        page,
+        max_clicks=min(max_rounds, 80),
+        settle_ms=settle_ms,
+        debug_stop_at_round=debug_round if debug_round > 0 else None,
+    )
+
+    # Scroll progresivo para cargar todas las imágenes (lazy loading)
+    print("Cargando todas las imágenes...")
+    page.evaluate("window.scrollTo(0, 0)")
+    page.wait_for_timeout(500)
+
+    # Scroll progresivo hacia abajo en pasos
+    total_height = page.evaluate("document.body.scrollHeight")
+    viewport_height = page.viewport_size["height"]
+    current_position = 0
+
+    while current_position < total_height:
+        page.evaluate(f"window.scrollTo(0, {current_position})")
+        page.wait_for_timeout(300)  # Dar tiempo a que carguen imágenes
+        current_position += viewport_height // 2  # Scroll de media pantalla
+
+    # Volver al inicio
+    page.evaluate("window.scrollTo(0, 0)")
+    page.wait_for_timeout(1000)
+
+    # Captura de pantalla después de cargar todos los productos
+    page.screenshot(path="heb_catalogo_completo.png", full_page=True)
+    print("Screenshot guardado: heb_catalogo_completo.png")
+
+
+def prepare_bodega_catalog(page, resp, settle_ms: int):
+    # NO networkidle
+    page.wait_for_load_state("domcontentloaded", timeout=90000)
+    close_popups_best_effort(page)
+
+    # Espera “algo” que sí exista: links a productos (VTEX suele usar /p)
+    # Importante: state="attached" (NO visible), porque a veces están en carrusel/viewport
+    page.wait_for_selector('a[href*="/p"]', state="attached", timeout=90000)
+
+    # Scroll infinito para cargar más (si aplica)
+    #load_more_bodega_aurrera(page, max_rounds=max_rounds, settle_ms=settle_ms)
+
+    # (opcional) carga de imágenes + screenshot como ya lo tienes
+    print("Cargando todas las imágenes...")
+    page.evaluate("window.scrollTo(0, 0)")
+    page.wait_for_timeout(500)
+
+    viewport_height = page.viewport_size["height"]
+    current_position = 0
+    while True:
+        total_height = page.evaluate("document.body.scrollHeight")
+        if current_position >= total_height:
+            break
+        page.evaluate(f"window.scrollTo(0, {current_position})")
+        page.wait_for_timeout(300)
+        current_position += max(200, viewport_height // 2)
+
+    page.evaluate("window.scrollTo(0, 0)")
+    page.wait_for_timeout(1000)
+    page.screenshot(path="bodega_aurrera_catalogo.png", full_page=True)
+    print("Screenshot guardado: bodega_aurrera_catalogo.png")
+    dump_response_info(resp, "bodega_response")
+    dump_debug(page, "bodega_after_goto")
+
+
 
 def save_outputs(items, out_json="productos.json", out_csv="productos.csv", include_raw=False):
     # JSON siempre completo
@@ -320,72 +436,10 @@ def scrape(url: str, headless: bool = True, max_rounds: int = 80, settle_ms: int
             infinite_scroll(page, max_rounds=max_rounds, settle_ms=settle_ms)
 
         elif "heb.com.mx" in host:
-            # HEB: click en "Mostrar más" en vez de infinite scroll
-            # IMPORTANTE: deja que cargue JS
-            page.wait_for_load_state("networkidle", timeout=60000)
-            page.wait_for_timeout(800)
-            
-            # Debug mode: parar en ronda 1 para ver los primeros productos
-            debug_round = int(os.getenv("DEBUG_STOP_ROUND", "0"))
-            load_more_heb_growing(page, max_clicks=min(max_rounds, 80), settle_ms=settle_ms, debug_stop_at_round=debug_round if debug_round > 0 else None)
-            
-            # Scroll progresivo para cargar todas las imágenes (lazy loading)
-            print("Cargando todas las imágenes...")
-            page.evaluate("window.scrollTo(0, 0)")
-            page.wait_for_timeout(500)
-            
-            # Scroll progresivo hacia abajo en pasos
-            total_height = page.evaluate("document.body.scrollHeight")
-            viewport_height = page.viewport_size["height"]
-            current_position = 0
-            
-            while current_position < total_height:
-                page.evaluate(f"window.scrollTo(0, {current_position})")
-                page.wait_for_timeout(300)  # Dar tiempo a que carguen imágenes
-                current_position += viewport_height // 2  # Scroll de media pantalla
-            
-            # Volver al inicio
-            page.evaluate("window.scrollTo(0, 0)")
-            page.wait_for_timeout(1000)
-            
-            # Captura de pantalla después de cargar todos los productos
-            page.screenshot(path="heb_catalogo_completo.png", full_page=True)
-            print("Screenshot guardado: heb_catalogo_completo.png")
+            prepare_heb_catalog(page, max_rounds=max_rounds, settle_ms=settle_ms)
 
         elif "bodegaaurrera.com.mx" in host:
-        
-            # NO networkidle
-            page.wait_for_load_state("domcontentloaded", timeout=90000)
-            close_popups_best_effort(page)
-
-            # Espera “algo” que sí exista: links a productos (VTEX suele usar /p)
-            # Importante: state="attached" (NO visible), porque a veces están en carrusel/viewport
-            page.wait_for_selector('a[href*="/p"]', state="attached", timeout=90000)
-
-            # Scroll infinito para cargar más (si aplica)
-            #load_more_bodega_aurrera(page, max_rounds=max_rounds, settle_ms=settle_ms)
-
-            # (opcional) carga de imágenes + screenshot como ya lo tienes
-            print("Cargando todas las imágenes...")
-            page.evaluate("window.scrollTo(0, 0)")
-            page.wait_for_timeout(500)
-
-            viewport_height = page.viewport_size["height"]
-            current_position = 0
-            while True:
-                total_height = page.evaluate("document.body.scrollHeight")
-                if current_position >= total_height:
-                    break
-                page.evaluate(f"window.scrollTo(0, {current_position})")
-                page.wait_for_timeout(300)
-                current_position += max(200, viewport_height // 2)
-
-            page.evaluate("window.scrollTo(0, 0)")
-            page.wait_for_timeout(1000)
-            page.screenshot(path="bodega_aurrera_catalogo.png", full_page=True)
-            print("Screenshot guardado: bodega_aurrera_catalogo.png")
-            dump_response_info(resp, "bodega_response")
-            dump_debug(page, "bodega_after_goto")
+            prepare_bodega_catalog(page, resp, settle_ms=settle_ms)
 
 
 
@@ -427,7 +481,7 @@ def main():
             page.goto(args.url, wait_until="domcontentloaded", timeout=60000)
             page.wait_for_timeout(1500)
             close_popups_best_effort(page)
-            debug_heb(page)
+            #debug_heb(page)
             
             #dump_items_jsonl(items, "heb_items_debug_10.jsonl", limit=10)  # muestra rápida
 
