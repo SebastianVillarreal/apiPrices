@@ -1,11 +1,12 @@
 import os
 import time
-from urllib.parse import urlparse
 import uuid
 import datetime as dt
+import argparse
+import json
 import pyodbc
 
-from scraper_merco import scrape
+from orchestrator import run_scrape, select_source, run_parse_bodega_html
 
 
 DEFAULT_URL = "https://adomicilio.merco.mx/c/bebidas-mdgz9q76x5"
@@ -70,11 +71,43 @@ def insert_snapshot(cur, run_id, run_at, category_url, items):
 
 
 def main():
-    url = os.getenv("SCRAPE_URL", DEFAULT_URL)
-    #url = "https://www.heb.com.mx/frutas-y-verduras/frutas"
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--url", default=None, help="URL a scrapear")
+    ap.add_argument("--headless", action="store_true", help="Corre sin abrir navegador")
+    ap.add_argument("--headed", action="store_true", help="Abre navegador (headless=0)")
+    ap.add_argument("--debug", action="store_true", help="Activa dumps y navegador abierto")
+    ap.add_argument("--html-dump", action="store_true", help="Guarda HTML dump antes del scrape")
+    ap.add_argument("--dump-path", default="debug/html_dump.html", help="Ruta para el HTML dump")
+    ap.add_argument("--parse-bodega-html", default=None, help="Parsea un HTML guardado y exporta JSON (sin BD)")
+    ap.add_argument("--out-json", default="productos.json", help="Salida JSON para --parse-bodega-html")
+    ap.add_argument("--no-db", action="store_true", help="No inserta en BD, solo exporta JSON")
+    args = ap.parse_args()
+
+    if args.parse_bodega_html:
+        items = run_parse_bodega_html(args.parse_bodega_html)
+        with open(args.out_json, "w", encoding="utf-8") as f:
+            json.dump(items, f, ensure_ascii=False, indent=2)
+        print(f"OK parse_bodega_html items={len(items)} out={args.out_json}")
+        return
+
+    url = args.url or os.getenv("SCRAPE_URL", DEFAULT_URL)
+    # url = "https://www.heb.com.mx/frutas-y-verduras/frutas"
     print("SCRAPING URL:", url)
-    headless = False
-    #os.getenv("SCRAPE_HEADLESS", "1") == "1"
+
+    if args.debug:
+        headless = False
+        html_dump = True
+    else:
+        if args.headless and args.headed:
+            raise ValueError("Usa solo uno: --headless o --headed.")
+        if args.headless:
+            headless = True
+        elif args.headed:
+            headless = False
+        else:
+            headless = os.getenv("SCRAPE_HEADLESS", "1") == "1"
+        html_dump = args.html_dump
+
     max_rounds = int(os.getenv("SCRAPE_MAX_ROUNDS", "90"))
     settle_ms = int(os.getenv("SCRAPE_SETTLE_MS", "850"))
 
@@ -83,28 +116,37 @@ def main():
 
     t0 = time.time()
 
-    conn = get_conn()
-    conn.autocommit = False
-    cur = conn.cursor()
-
+    conn = None
+    cur = None
     try:
         # 1) Ejecutar scraper
-        items = scrape(url=url, headless=headless, max_rounds=max_rounds, settle_ms=settle_ms)
+        items = run_scrape(
+            url=url,
+            headless=headless,
+            max_rounds=max_rounds,
+            settle_ms=settle_ms,
+            html_dump=html_dump,
+            dump_path=args.dump_path,
+        )
+
+        duration_ms = int((time.time() - t0) * 1000)
+
+        if args.no_db:
+            with open(args.out_json, "w", encoding="utf-8") as f:
+                json.dump(items, f, ensure_ascii=False, indent=2)
+            print(f"OK no-db items={len(items)} ms={duration_ms} out={args.out_json}")
+            return
 
         # Validación mínima (evitar insertar 0 si algo falló silencioso)
         if not items or len(items) < 20:
             raise RuntimeError(f"Scrape devolvió muy pocos items ({0 if not items else len(items)}).")
 
-        duration_ms = int((time.time() - t0) * 1000)
+        conn = get_conn()
+        conn.autocommit = False
+        cur = conn.cursor()
 
         # 2) Insertar run OK + snapshot
-        host = urlparse(url).netloc.lower()
-        if "adomicilio.merco.mx" in host:
-            source = "MERCO"
-        elif "heb.com.mx" in host:
-            source = "HEB"
-        elif "bodegaaurrera.com.mx" in host:
-            source = "AURRERA"
+        source = select_source(url)
         insert_run(cur, run_id, run_at, url, "OK", total_items=len(items), duration_ms=duration_ms, error_message=None, source=source)
         insert_snapshot(cur, run_id, run_at, url, items)
 
@@ -112,22 +154,24 @@ def main():
         print(f"OK RunId={run_id} items={len(items)} ms={duration_ms}")
 
     except Exception as e:
-        conn.rollback()
         duration_ms = int((time.time() - t0) * 1000)
 
         # registrar FAIL
-        try:
-            insert_run(cur, run_id, run_at, url, "FAIL", total_items=0, duration_ms=duration_ms, error_message=str(e)[:2000])
-            conn.commit()
-        except Exception:
-            conn.rollback()
+        if not args.no_db and conn is not None and cur is not None:
+            try:
+                conn.rollback()
+                insert_run(cur, run_id, run_at, url, "FAIL", total_items=0, duration_ms=duration_ms, error_message=str(e)[:2000])
+                conn.commit()
+            except Exception:
+                conn.rollback()
 
         print(f"FAIL RunId={run_id} error={e}")
         raise
 
     finally:
-        cur.close()
-        conn.close()
+        if not args.no_db and cur is not None and conn is not None:
+            cur.close()
+            conn.close()
 
 
 def wait_if_identity_challenge(page, timeout_ms: int = 180000):

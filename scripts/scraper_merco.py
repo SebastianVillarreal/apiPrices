@@ -177,13 +177,18 @@ def money_to_float(s: str):
         return None
 
 
-def fetch_html_dump(url: str, dump_path: str = "debug/html_dump.html", timeout_ms: int = 60000) -> str:
+def fetch_html_dump(
+    url: str,
+    dump_path: str = "debug/html_dump.html",
+    timeout_ms: int = 60000,
+    headless: bool = True,
+) -> str:
     """
     Descarga SOLO el HTML (sin JS ni recursos) usando Playwright
     y guarda el dump en dump_path. Retorna el HTML.
     """
     with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True)
+        browser = p.chromium.launch(headless=headless)
         context = browser.new_context(
             java_script_enabled=False,
             locale="es-MX",
@@ -217,6 +222,77 @@ def fetch_html_dump(url: str, dump_path: str = "debug/html_dump.html", timeout_m
 
         browser.close()
         return html
+
+
+def parse_bodega_html_dump(file_path: str) -> list[dict]:
+    """
+    Lee un HTML guardado de Bodega Aurrera, extrae el JSON de __NEXT_DATA__
+    y regresa productos limpios con: codigo, descripcion y precio.
+    """
+    path = Path(file_path)
+    html = path.read_text(encoding="utf-8", errors="ignore")
+
+    marker = '<script id="__NEXT_DATA__"'
+    i = html.find(marker)
+    if i == -1:
+        raise ValueError(f"No se encontró __NEXT_DATA__ en {file_path}")
+    start = html.find(">", i)
+    end = html.find("</script>", start)
+    if start == -1 or end == -1:
+        raise ValueError(f"No se pudo extraer el JSON de __NEXT_DATA__ en {file_path}")
+
+    payload = html[start + 1 : end].strip()
+    data = json.loads(payload)
+    modules = (
+        data.get("props", {})
+        .get("pageProps", {})
+        .get("initialTempoData", {})
+        .get("contentLayout", {})
+        .get("modules", [])
+    )
+
+    def _price_from_product(prod: dict):
+        if prod.get("price") is not None:
+            return prod.get("price")
+        pi = prod.get("priceInfo") or {}
+        for key in ("linePrice", "linePriceDisplay", "itemPrice", "minPriceForVariant", "priceRangeString"):
+            val = pi.get(key)
+            if val:
+                return money_to_float(val)
+        return None
+
+    items = []
+    seen = set()
+    for mod in modules:
+        cfg = (mod.get("configs") or {}).get("productsConfig") or {}
+        products = cfg.get("products") or []
+        for p in products:
+            code = p.get("id") or p.get("usItemId") or p.get("offerId")
+            if not code or code in seen:
+                continue
+            seen.add(code)
+
+            item = {
+                "codigo": code,
+                "descripcion": p.get("name"),
+                "precio": _price_from_product(p),
+            }
+
+            # campos extra por si hacen falta después
+            if p.get("brand"):
+                item["marca"] = p.get("brand")
+            if p.get("sellerName"):
+                item["vendedor"] = p.get("sellerName")
+            if p.get("sellerType"):
+                item["tipo_vendedor"] = p.get("sellerType")
+            if p.get("availabilityStatus"):
+                item["disponibilidad"] = p.get("availabilityStatus")
+            if p.get("canonicalUrl"):
+                item["url"] = p.get("canonicalUrl")
+
+            items.append(item)
+
+    return items
 
 
 def infinite_scroll(page, max_rounds=80, settle_ms=850):
